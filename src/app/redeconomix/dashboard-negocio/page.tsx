@@ -10,7 +10,7 @@ import {
   Wallet, ArrowUpRight, BarChart3, AlertTriangle, Info, Clock, ShieldCheck,
   Store, Loader2, Save, Calendar, Activity, TrendingDown, Calculator,
   Sparkles, Copy, MessageCircle, Sparkles as SparklesIcon, Rocket, BookOpen,
-  FileDown, Unlock, ShoppingBag, FileText, Briefcase, Smartphone, Tag, Truck
+  FileDown, Unlock, ShoppingBag, FileText, Briefcase, Smartphone, Tag, Truck, CalendarClock
 } from 'lucide-react';
 import { FloatingCartPanel } from '@/components/floating-cart-panel';
 import { RoleGuard } from '@/components/role-guard';
@@ -684,6 +684,7 @@ export default function BusinessDashboardPage() {
                                             <DashboardNavButton title="Promociones" icon={Tag} href="/redeconomix/dashboard-negocio/promociones" color="bg-red-50 text-red-600" />
                                             <DashboardNavButton title="Compras" icon={ShoppingCart} href="/redeconomix/dashboard-negocio/compras" color="bg-red-50 text-red-600" />
                                             <DashboardNavButton title="Contabilidad" icon={FileText} href="/redeconomix/dashboard-negocio/contabilidad" color="bg-red-50 text-red-600" />
+                                            <DashboardNavButton title="Calendario de Pagos" icon={CalendarClock} href="/redeconomix/dashboard-negocio/calendario-pagos" color="bg-red-50 text-red-600" />
                                             <DashboardNavButton title="Proveedores" icon={Users} href="/redeconomix/dashboard-negocio/proveedores" color="bg-red-50 text-red-600" />
                                             <DashboardNavButton title="Registrar Gasto" icon={Wallet} onClick={() => setIsExpenseModalOpen(true)} color="bg-red-50 text-red-600" />
                                             <DashboardNavButton title="Cuentas Corrientes" icon={BookOpen} href="/redeconomix/dashboard-negocio/fiado" color="bg-red-50 text-red-600" />
