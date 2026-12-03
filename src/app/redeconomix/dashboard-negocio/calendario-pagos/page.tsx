@@ -25,6 +25,7 @@ import {
   SlidersHorizontal,
   List,
   LayoutGrid,
+  Truck,
 } from 'lucide-react';
 import {
   addDays,
@@ -79,7 +80,8 @@ import {
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 
-type PaymentCategory = 'PROVEEDOR' | 'SERVICIO' | 'ALQUILER' | 'SUELDO' | 'OTRO';
+type PaymentCategory = 'PEDIDO_MERCADERIA' | 'PROVEEDOR' | 'SERVICIO' | 'ALQUILER' | 'SUELDO' | 'OTRO';
+type EntryKind = 'PAYMENT' | 'MERCHANDISE_ORDER';
 type RecurrenceType = 'NONE' | 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY';
 type ScheduledStatus = 'PENDING' | 'PAID';
 
@@ -87,6 +89,7 @@ interface ScheduledPayment {
   id: string;
   ownerId: string;
   recordType: 'SCHEDULED_PAYMENT';
+  entryKind?: EntryKind;
   providerName: string;
   concept: string;
   category: PaymentCategory;
@@ -101,6 +104,7 @@ interface ScheduledPayment {
   notes?: string;
   recurrence?: RecurrenceType;
   isUrgentOverride?: boolean;
+  linkedPurchaseOrderId?: string;
   source?: 'CALENDAR' | 'INVOICE';
   invoiceNumber?: string;
   createdAt?: any;
@@ -115,6 +119,7 @@ interface CalendarConfigDoc {
 const DEFAULT_DAILY_LIMIT = 50000;
 
 const CATEGORY_LABELS: Record<PaymentCategory, string> = {
+  PEDIDO_MERCADERIA: 'Pedido de mercadería',
   PROVEEDOR: 'Proveedor / Mercadería',
   SERVICIO: 'Servicio (Luz, Agua, Internet)',
   ALQUILER: 'Alquiler',
@@ -208,6 +213,7 @@ export default function CalendarioPagosPage() {
   // Create / Edit modal state
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<ScheduledPayment | null>(null);
+  const [entryKind, setEntryKind] = useState<EntryKind>('PAYMENT');
   const [providerName, setProviderName] = useState('');
   const [concept, setConcept] = useState('');
   const [category, setCategory] = useState<PaymentCategory>('PROVEEDOR');
@@ -654,11 +660,12 @@ export default function CalendarioPagosPage() {
   };
 
   // Open Create Modal
-  const openCreateModal = (dateOverride?: string) => {
+  const openCreateModal = (dateOverride?: string, kind: EntryKind = 'PAYMENT') => {
     setEditingItem(null);
+    setEntryKind(kind);
     setProviderName('');
     setConcept('');
-    setCategory('PROVEEDOR');
+    setCategory(kind === 'MERCHANDISE_ORDER' ? 'PEDIDO_MERCADERIA' : 'PROVEEDOR');
     setAmountInput('');
     setIsEstimated(true);
     setDueDateInput(dateOverride || selectedDateStr || todayStr);
@@ -671,10 +678,12 @@ export default function CalendarioPagosPage() {
   // Open Edit Modal
   const openEditModal = (item: ScheduledPayment) => {
     if (item.source === 'INVOICE') return;
+    const isOrder = item.entryKind === 'MERCHANDISE_ORDER' || item.category === 'PEDIDO_MERCADERIA';
     setEditingItem(item);
+    setEntryKind(isOrder ? 'MERCHANDISE_ORDER' : 'PAYMENT');
     setProviderName(item.providerName || '');
     setConcept(item.concept || '');
-    setCategory(item.category || 'PROVEEDOR');
+    setCategory(item.category || (isOrder ? 'PEDIDO_MERCADERIA' : 'PROVEEDOR'));
     setAmountInput(numberToMoneyInput(item.amount));
     setIsEstimated(Boolean(item.isEstimated));
     setDueDateInput(item.dueDate || todayStr);
@@ -692,8 +701,8 @@ export default function CalendarioPagosPage() {
     const amountVal = parseMoneyInput(amountInput);
     if (!providerName.trim()) {
       toast({
-        title: 'Falta el proveedor o concepto',
-        description: 'Indicá a quién hay que pagarle (ej. Preventista Coca-Cola, Alquiler).',
+        title: entryKind === 'MERCHANDISE_ORDER' ? 'Falta el proveedor del pedido' : 'Falta el proveedor o concepto',
+        description: 'Indicá el nombre del proveedor o destinatario.',
         variant: 'destructive',
       });
       return;
@@ -701,7 +710,7 @@ export default function CalendarioPagosPage() {
     if (!amountVal || amountVal <= 0) {
       toast({
         title: 'Monto inválido',
-        description: 'Ingresá un monto estimado o exacto mayor a $0.',
+        description: 'Ingresá un monto a contemplar mayor a $0.',
         variant: 'destructive',
       });
       return;
@@ -716,13 +725,22 @@ export default function CalendarioPagosPage() {
       return;
     }
 
+    const effectiveCategory: PaymentCategory =
+      entryKind === 'MERCHANDISE_ORDER' ? 'PEDIDO_MERCADERIA' : category;
+    const effectiveConcept =
+      concept.trim() ||
+      (entryKind === 'MERCHANDISE_ORDER'
+        ? `Llega pedido de ${providerName.trim()}`
+        : CATEGORY_LABELS[effectiveCategory]);
+
     setIsSaving(true);
     try {
       if (editingItem) {
         await updateDoc(doc(firestore, 'retailer_daily_operations', editingItem.id), {
+          entryKind,
           providerName: providerName.trim(),
-          concept: concept.trim() || CATEGORY_LABELS[category],
-          category,
+          concept: effectiveConcept,
+          category: effectiveCategory,
           amount: amountVal,
           isEstimated,
           dueDate: dueDateInput,
@@ -730,7 +748,7 @@ export default function CalendarioPagosPage() {
           isUrgentOverride: formLimitCheck.isOver && allowUrgencyOverride,
           updatedAt: serverTimestamp(),
         });
-        toast({ title: 'Pago actualizado' });
+        toast({ title: entryKind === 'MERCHANDISE_ORDER' ? 'Pedido actualizado' : 'Pago actualizado' });
       } else {
         const baseDate = parseISO(dueDateInput);
         const datesToCreate: string[] = [dueDateInput];
@@ -749,9 +767,10 @@ export default function CalendarioPagosPage() {
             id: ref.id,
             ownerId: targetOwnerId,
             recordType: 'SCHEDULED_PAYMENT',
+            entryKind,
             providerName: providerName.trim(),
-            concept: concept.trim() || CATEGORY_LABELS[category],
-            category,
+            concept: effectiveConcept,
+            category: effectiveCategory,
             amount: amountVal,
             isEstimated,
             dueDate: dt,
@@ -766,8 +785,13 @@ export default function CalendarioPagosPage() {
         await batch.commit();
 
         toast({
-          title: datesToCreate.length > 1 ? `Se agendaron ${datesToCreate.length} pagos` : 'Pago agendado',
-          description: `${providerName.trim()} por ${formatARS(amountVal)}`,
+          title:
+            entryKind === 'MERCHANDISE_ORDER'
+              ? 'Pedido agendado en el calendario'
+              : datesToCreate.length > 1
+                ? `Se agendaron ${datesToCreate.length} pagos`
+                : 'Pago agendado',
+          description: `${providerName.trim()} · Contemplar ${formatARS(amountVal)}`,
         });
       }
 
@@ -852,6 +876,14 @@ export default function CalendarioPagosPage() {
             updatedAt: serverTimestamp(),
           });
         }
+        if (payingItem.linkedPurchaseOrderId && !isPartial) {
+          batch.update(doc(firestore, 'retailer_purchase_orders', payingItem.linkedPurchaseOrderId), {
+            status: 'Recibido',
+            paidAt: new Date().toISOString(),
+            paidAmount: paidVal,
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
 
       if (payMethod === 'cash' && deductFromCash) {
@@ -868,7 +900,7 @@ export default function CalendarioPagosPage() {
           total: paidVal,
           concept: payingItem.concept || 'Pago desde Calendario',
           provider: payingItem.providerName,
-          isStockPurchase: payingItem.category === 'PROVEEDOR',
+          isStockPurchase: payingItem.category === 'PROVEEDOR' || payingItem.category === 'PEDIDO_MERCADERIA' || payingItem.entryKind === 'MERCHANDISE_ORDER',
           status: 'completed',
           date: new Date().toISOString(),
           createdAt: serverTimestamp(),
@@ -1186,13 +1218,23 @@ export default function CalendarioPagosPage() {
               </button>
             </div>
 
-            <Button
-              size="sm"
-              onClick={() => openCreateModal(selectedDateStr)}
-              className="bg-[#FF0000] hover:bg-red-700 text-white rounded-xl h-9 px-3.5 text-xs font-bold gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" /> Agendar pago
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openCreateModal(selectedDateStr, 'MERCHANDISE_ORDER')}
+                className="bg-white hover:bg-slate-50 border-slate-300 text-slate-950 rounded-xl h-9 px-3 text-xs font-bold gap-1.5"
+              >
+                <Truck className="w-3.5 h-3.5 text-[#FF0000]" /> Agendar pedido
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => openCreateModal(selectedDateStr, 'PAYMENT')}
+                className="bg-[#FF0000] hover:bg-red-700 text-white rounded-xl h-9 px-3.5 text-xs font-bold gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" /> Agendar pago
+              </Button>
+            </div>
           </div>
 
           {viewMode === 'LIST' ? (
@@ -1283,11 +1325,20 @@ export default function CalendarioPagosPage() {
 
                       {/* Filas de pagos de ese día */}
                       <div className="divide-y divide-slate-100">
-                        {pendingItems.map((item) => (
+                        {pendingItems.map((item) => {
+                          const isOrder = item.entryKind === 'MERCHANDISE_ORDER' || item.category === 'PEDIDO_MERCADERIA';
+                          return (
                           <div key={item.id} className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-sm font-bold text-slate-950">{item.providerName}</span>
+                                <span className="text-sm font-bold text-slate-950">
+                                  {isOrder ? `Llega pedido de ${item.providerName}` : item.providerName}
+                                </span>
+                                {isOrder && (
+                                  <Badge variant="outline" className="text-[10px] font-bold border-slate-900 bg-slate-950 text-white py-0">
+                                    <Truck className="w-2.5 h-2.5 mr-1" /> Pedido
+                                  </Badge>
+                                )}
                                 {item.source === 'INVOICE' && (
                                   <Badge variant="outline" className="text-[10px] font-semibold border-slate-300 text-slate-700 py-0">
                                     <FileText className="w-2.5 h-2.5 mr-1" /> Factura
@@ -1299,7 +1350,7 @@ export default function CalendarioPagosPage() {
                                   </Badge>
                                 )}
                                 {item.isEstimated && (
-                                  <span className="text-[11px] font-medium text-slate-500">(Estimado)</span>
+                                  <span className="text-[11px] font-medium text-slate-500">(Contemplar aprox.)</span>
                                 )}
                               </div>
                               <p className="text-xs text-slate-600 truncate">{item.concept || CATEGORY_LABELS[item.category]}</p>
@@ -1346,7 +1397,8 @@ export default function CalendarioPagosPage() {
                               )}
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -1665,6 +1717,7 @@ export default function CalendarioPagosPage() {
                   {visiblePayments.map((item) => {
                     const isOverdue = item.status === 'PENDING' && item.dueDate < todayStr;
                     const isTodayItem = item.dueDate === todayStr;
+                    const isOrder = item.entryKind === 'MERCHANDISE_ORDER' || item.category === 'PEDIDO_MERCADERIA';
 
                     return (
                       <div
@@ -1682,8 +1735,13 @@ export default function CalendarioPagosPage() {
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="text-sm font-bold text-slate-950 truncate">
-                                {item.providerName}
+                                {isOrder ? `Llega pedido de ${item.providerName}` : item.providerName}
                               </span>
+                              {isOrder && (
+                                <Badge variant="outline" className="text-[10px] font-bold border-slate-900 bg-slate-950 text-white py-0">
+                                  <Truck className="w-2.5 h-2.5 mr-1" /> Pedido
+                                </Badge>
+                              )}
                               {item.source === 'INVOICE' && (
                                 <Badge variant="outline" className="text-[10px] font-semibold border-slate-300 text-slate-700 py-0">
                                   <FileText className="w-2.5 h-2.5 mr-1" /> Factura
@@ -1695,7 +1753,9 @@ export default function CalendarioPagosPage() {
                                 </Badge>
                               )}
                               {item.isEstimated && item.status === 'PENDING' && (
-                                <span className="text-[11px] font-medium text-slate-500">(Estimado)</span>
+                                <span className="text-[11px] font-medium text-slate-500">
+                                  {isOrder ? '(Contemplar aprox.)' : '(Estimado)'}
+                                </span>
                               )}
                             </div>
                             <p className="text-xs font-medium text-slate-600 truncate mt-0.5">
@@ -1876,12 +1936,18 @@ export default function CalendarioPagosPage() {
           </DialogContent>
         </Dialog>
 
-        {/* MODAL: AGENDAR / EDITAR PAGO */}
+        {/* MODAL: AGENDAR / EDITAR PAGO O PEDIDO */}
         <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
           <DialogContent className="max-w-md rounded-3xl p-6 bg-white border border-slate-200 shadow-2xl max-h-[92vh] overflow-y-auto">
             <DialogHeader className="text-left space-y-1">
               <DialogTitle className="text-lg font-extrabold tracking-tight text-slate-950">
-                {editingItem ? 'Editar pago agendado' : 'Agendar pago (sin factura)'}
+                {editingItem
+                  ? entryKind === 'MERCHANDISE_ORDER'
+                    ? 'Editar pedido agendado'
+                    : 'Editar pago agendado'
+                  : entryKind === 'MERCHANDISE_ORDER'
+                    ? 'Agendar llegada de pedido'
+                    : 'Agendar pago (sin factura)'}
               </DialogTitle>
               <DialogDescription className="text-xs text-slate-500">
                 Tope diario configurado: <span className="font-bold text-slate-900">{formatARS(formLimitCheck.limit)}</span>
@@ -1889,15 +1955,53 @@ export default function CalendarioPagosPage() {
             </DialogHeader>
 
             <form onSubmit={handleSavePayment} className="space-y-4 mt-2">
+              {/* Selector de tipo: Pago / Gasto vs Pedido de Mercadería */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-2xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEntryKind('PAYMENT');
+                    if (category === 'PEDIDO_MERCADERIA') setCategory('PROVEEDOR');
+                  }}
+                  className={cn(
+                    'h-9 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all',
+                    entryKind === 'PAYMENT'
+                      ? 'bg-slate-950 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-950'
+                  )}
+                >
+                  <Banknote className="w-3.5 h-3.5" /> Pago / Gasto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEntryKind('MERCHANDISE_ORDER');
+                    setCategory('PEDIDO_MERCADERIA');
+                  }}
+                  className={cn(
+                    'h-9 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all',
+                    entryKind === 'MERCHANDISE_ORDER'
+                      ? 'bg-[#FF0000] text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-950'
+                  )}
+                >
+                  <Truck className="w-3.5 h-3.5" /> Pedido mercadería
+                </button>
+              </div>
+
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold text-slate-800 block">
-                  Proveedor o destinatario *
+                  {entryKind === 'MERCHANDISE_ORDER' ? 'Proveedor del pedido *' : 'Proveedor o destinatario *'}
                 </Label>
                 <Input
                   list="saved-providers-list"
                   value={providerName}
                   onChange={(e) => setProviderName(e.target.value)}
-                  placeholder="Ej: Preventista Coca-Cola, Panadero, Alquiler..."
+                  placeholder={
+                    entryKind === 'MERCHANDISE_ORDER'
+                      ? 'Ej: Distribuidora Coca-Cola, Mayorista El Indio...'
+                      : 'Ej: Preventista Coca-Cola, Panadero, Alquiler...'
+                  }
                   className={INPUT_CLASS}
                   required
                 />
@@ -1911,7 +2015,7 @@ export default function CalendarioPagosPage() {
               <div className="grid grid-cols-2 gap-3 items-end">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-bold text-slate-800 h-4 flex items-center">
-                    Monto *
+                    {entryKind === 'MERCHANDISE_ORDER' ? 'Monto a contemplar *' : 'Monto *'}
                   </Label>
                   <div className="relative">
                     <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-500 pointer-events-none">
@@ -1925,7 +2029,7 @@ export default function CalendarioPagosPage() {
                         setAmountInput(sanitizeMoneyInput(e.target.value));
                         setAllowUrgencyOverride(false);
                       }}
-                      placeholder="30.000"
+                      placeholder="45.000"
                       className={cn(INPUT_CLASS, 'pl-7 font-bold tabular-nums')}
                       required
                     />
@@ -1934,7 +2038,7 @@ export default function CalendarioPagosPage() {
 
                 <div className="space-y-1.5">
                   <Label className="text-xs font-bold text-slate-800 h-4 flex items-center">
-                    Fecha de pago *
+                    {entryKind === 'MERCHANDISE_ORDER' ? 'Día que llega *' : 'Fecha de pago *'}
                   </Label>
                   <Input
                     type="date"
@@ -1948,6 +2052,16 @@ export default function CalendarioPagosPage() {
                   />
                 </div>
               </div>
+
+              {/* Resumen claro para Pedidos de Mercadería */}
+              {entryKind === 'MERCHANDISE_ORDER' && providerName.trim() && parseMoneyInput(amountInput) > 0 && dueDateInput && (
+                <div className="rounded-xl px-3.5 py-2.5 bg-slate-950 text-white text-xs font-medium flex items-center gap-2.5">
+                  <Truck className="w-4 h-4 text-white shrink-0" />
+                  <span>
+                    El <b className="capitalize">{format(parseISO(dueDateInput), "EEE d 'de' MMM", { locale: es })}</b> llega pedido de <b>{providerName.trim()}</b> · contemplar <b>{formatARS(parseMoneyInput(amountInput))}</b>.
+                  </span>
+                </div>
+              )}
 
               {/* ALERTA EN VIVO SI SUPERA EL TOPE DIARIO */}
               {formLimitCheck.isOver && (

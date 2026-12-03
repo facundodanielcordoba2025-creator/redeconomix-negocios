@@ -4,9 +4,10 @@ import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { 
   ArrowLeft, ShoppingCart, Package, AlertTriangle, 
-  Search, Plus, CheckCircle2, Clock, Truck, Store, X, Check, FileText
+  Search, Plus, CheckCircle2, Clock, Truck, Store, X, Check, FileText, CalendarClock
 } from 'lucide-react';
-import { collection, query, where, addDoc, serverTimestamp, doc, updateDoc } from 'firebase/firestore';
+import { collection, query, where, addDoc, serverTimestamp, doc, updateDoc, writeBatch } from 'firebase/firestore';
+import { addDays, format } from 'date-fns';
 import { useFirestore, useCollection } from '@/firebase';
 import { useRole } from '@/hooks/use-role';
 import { RoleGuard } from '@/components/role-guard';
@@ -43,6 +44,16 @@ export default function ComprasPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [orderDraft, setOrderDraft] = useState<any[]>([]);
   const [currentCategory, setCurrentCategory] = useState('');
+  const [expectedDeliveryDate, setExpectedDeliveryDate] = useState(() => format(addDays(new Date(), 1), 'yyyy-MM-dd'));
+  const [orderProviderSummary, setOrderProviderSummary] = useState('');
+  const [customEstimatedTotal, setCustomEstimatedTotal] = useState('');
+  const [scheduleInCalendar, setScheduleInCalendar] = useState(true);
+
+  // Quick schedule existing order into Calendar
+  const [schedulingOrder, setSchedulingOrder] = useState<any | null>(null);
+  const [quickDeliveryDate, setQuickDeliveryDate] = useState(() => format(addDays(new Date(), 1), 'yyyy-MM-dd'));
+  const [quickProvider, setQuickProvider] = useState('');
+  const [quickAmount, setQuickAmount] = useState('');
 
   // Fetch Inventory
   const inventoryQuery = useMemo(() => {
@@ -130,8 +141,29 @@ export default function ComprasPage() {
 
     setCurrentCategory(category);
     setOrderDraft(draft);
+    const firstProvider = draft.find(d => d.provider)?.provider || '';
+    setOrderProviderSummary(firstProvider);
+    setExpectedDeliveryDate(format(addDays(new Date(), 1), 'yyyy-MM-dd'));
+    setCustomEstimatedTotal('');
+    setScheduleInCalendar(true);
     setIsModalOpen(true);
   };
+
+  const calculatedOrderTotal = useMemo(() => {
+    const raw = orderDraft.reduce(
+      (sum, item) => sum + (Number(item.requestedQuantity) || 0) * (Number(item.expectedCost) || 0),
+      0
+    );
+    return Math.round(raw * 100) / 100;
+  }, [orderDraft]);
+
+  const effectiveOrderTotal = useMemo(() => {
+    const parsed = Number(String(customEstimatedTotal).replace(/\./g, '').replace(',', '.'));
+    if (customEstimatedTotal.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
+      return Math.round(parsed * 100) / 100;
+    }
+    return calculatedOrderTotal;
+  }, [customEstimatedTotal, calculatedOrderTotal]);
 
   const updateDraftItem = (index: number, field: string, value: any) => {
     setOrderDraft(prev => {
@@ -144,21 +176,60 @@ export default function ComprasPage() {
   const handleSaveOrder = async () => {
     if (!firestore || !effectiveRetailerId) return;
 
+    const resolvedProvider =
+      orderProviderSummary.trim() ||
+      orderDraft.find(d => d.provider?.trim())?.provider?.trim() ||
+      `Proveedor (${currentCategory})`;
+
     try {
-      const orderData = {
+      const batch = writeBatch(firestore);
+      const orderRef = doc(collection(firestore, 'retailer_purchase_orders'));
+      const willSchedule = Boolean(scheduleInCalendar && expectedDeliveryDate && effectiveOrderTotal > 0);
+
+      batch.set(orderRef, {
         retailerId: effectiveRetailerId,
         createdBy: employee?.id || 'admin',
         createdByName: employee?.name || 'Administrador',
         category: currentCategory,
+        providerSummary: resolvedProvider,
+        expectedDeliveryDate: expectedDeliveryDate || null,
+        estimatedTotal: effectiveOrderTotal,
+        scheduledInCalendar: willSchedule,
         items: orderDraft,
-        // Al crearla queda pendiente de que el dueño la apruebe. Si es admin, puede arrancar como aprobada pero lo dejamos uniforme.
-        status: 'Pendiente de Aprobación', 
+        status: 'Pendiente de Aprobación',
         createdAt: serverTimestamp(),
-      };
+      });
 
-      await addDoc(collection(firestore, 'retailer_purchase_orders'), orderData);
+      if (willSchedule) {
+        const calRef = doc(collection(firestore, 'retailer_daily_operations'));
+        batch.set(calRef, {
+          id: calRef.id,
+          ownerId: effectiveRetailerId,
+          recordType: 'SCHEDULED_PAYMENT',
+          entryKind: 'MERCHANDISE_ORDER',
+          category: 'PEDIDO_MERCADERIA',
+          providerName: resolvedProvider,
+          concept: `Pedido ${currentCategory} (${orderDraft.length} ${orderDraft.length === 1 ? 'artículo' : 'artículos'})`,
+          amount: effectiveOrderTotal,
+          isEstimated: true,
+          dueDate: expectedDeliveryDate,
+          status: 'PENDING',
+          recurrence: 'NONE',
+          linkedPurchaseOrderId: orderRef.id,
+          notes: `Generado desde Gestión de Compras`,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
       
-      toast({ title: "Orden Registrada", description: "La orden fue enviada para su aprobación." });
+      toast({
+        title: willSchedule ? "Orden registrada y agendada en Calendario" : "Orden Registrada",
+        description: willSchedule
+          ? `Llegada prevista el ${expectedDeliveryDate} · Contemplar $${effectiveOrderTotal.toLocaleString('es-AR')}.`
+          : "La orden fue enviada para su aprobación.",
+      });
       
       setSelectedItems(prev => prev.filter(id => !orderDraft.some(d => d.productId === id)));
       setIsModalOpen(false);
@@ -166,6 +237,70 @@ export default function ComprasPage() {
     } catch (error) {
       console.error("Error creating order:", error);
       toast({ title: "Error", description: "No se pudo generar la orden", variant: "destructive" });
+    }
+  };
+
+  const openQuickScheduleModal = (order: any) => {
+    const computed = Math.round(
+      (order.items || []).reduce(
+        (sum: number, it: any) => sum + (Number(it.requestedQuantity) || 0) * (Number(it.expectedCost) || 0),
+        0
+      ) * 100
+    ) / 100;
+    const prov =
+      order.providerSummary ||
+      (order.items || []).find((it: any) => it.provider)?.provider ||
+      `Proveedor (${order.category || 'Pedido'})`;
+    setSchedulingOrder(order);
+    setQuickDeliveryDate(order.expectedDeliveryDate || format(addDays(new Date(), 1), 'yyyy-MM-dd'));
+    setQuickProvider(prov);
+    setQuickAmount(String(order.estimatedTotal || computed || ''));
+  };
+
+  const handleConfirmQuickSchedule = async () => {
+    if (!firestore || !effectiveRetailerId || !schedulingOrder) return;
+    const amt = Math.round((Number(String(quickAmount).replace(/\./g, '').replace(',', '.')) || 0) * 100) / 100;
+    if (!quickDeliveryDate || amt <= 0) {
+      toast({ title: "Datos incompletos", description: "Ingresá fecha de llegada y monto a contemplar.", variant: "destructive" });
+      return;
+    }
+    try {
+      const batch = writeBatch(firestore);
+      const calRef = doc(collection(firestore, 'retailer_daily_operations'));
+      batch.set(calRef, {
+        id: calRef.id,
+        ownerId: effectiveRetailerId,
+        recordType: 'SCHEDULED_PAYMENT',
+        entryKind: 'MERCHANDISE_ORDER',
+        category: 'PEDIDO_MERCADERIA',
+        providerName: quickProvider.trim() || 'Proveedor',
+        concept: `Pedido ${schedulingOrder.category || 'Mercadería'} (${(schedulingOrder.items || []).length} art.)`,
+        amount: amt,
+        isEstimated: true,
+        dueDate: quickDeliveryDate,
+        status: 'PENDING',
+        recurrence: 'NONE',
+        linkedPurchaseOrderId: schedulingOrder.id,
+        notes: 'Agendado desde Órdenes de Compra',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(firestore, 'retailer_purchase_orders', schedulingOrder.id), {
+        expectedDeliveryDate: quickDeliveryDate,
+        estimatedTotal: amt,
+        providerSummary: quickProvider.trim() || 'Proveedor',
+        scheduledInCalendar: true,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      toast({
+        title: "Pedido agregado al Calendario de Pagos",
+        description: `Llegada ${quickDeliveryDate} · Contemplar $${amt.toLocaleString('es-AR')}.`,
+      });
+      setSchedulingOrder(null);
+    } catch (error) {
+      console.error("Error scheduling order:", error);
+      toast({ title: "Error", description: "No se pudo agendar en el calendario.", variant: "destructive" });
     }
   };
 
@@ -302,25 +437,54 @@ export default function ComprasPage() {
             ) : (
               purchaseOrders.map((order: any) => (
                 <Card key={order.id} className="overflow-hidden border-slate-200 rounded-2xl">
-                  <div className="p-4 flex items-center justify-between border-b border-slate-100">
+                  <div className="p-4 flex items-center justify-between gap-2 flex-wrap border-b border-slate-100">
                     <div>
-                      <h4 className="font-bold text-slate-800 flex items-center gap-2">
+                      <h4 className="font-bold text-slate-800 flex items-center gap-2 flex-wrap">
                         {order.category}
                         <Badge variant="outline" className={getStatusBadgeColor(order.status)}>
                           {order.status}
                         </Badge>
+                        {order.scheduledInCalendar && (
+                          <Badge variant="outline" className="bg-red-50 text-red-600 border-red-200 text-[10px] font-bold">
+                            <CalendarClock className="w-3 h-3 mr-1" /> En Calendario
+                          </Badge>
+                        )}
                       </h4>
                       <p className="text-xs text-slate-500 mt-1">
                         {order.createdAt?.toDate ? order.createdAt.toDate().toLocaleDateString('es-AR') : ''} 
                         <span className="mx-2">•</span> 
                         Creada por: <b>{order.createdByName}</b>
+                        {order.expectedDeliveryDate && (
+                          <>
+                            <span className="mx-2">•</span>
+                            Llega: <b>{order.expectedDeliveryDate}</b>
+                          </>
+                        )}
+                        {order.estimatedTotal > 0 && (
+                          <>
+                            <span className="mx-2">•</span>
+                            Est.: <b>${Number(order.estimatedTotal).toLocaleString('es-AR')}</b>
+                          </>
+                        )}
                       </p>
                     </div>
-                    {role === 'admin' && order.status === 'Pendiente de Aprobación' && (
-                      <Button size="sm" onClick={() => handleApproveOrder(order.id)} className="bg-green-600 hover:bg-green-700 text-white rounded-xl">
-                        Aprobar
-                      </Button>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {!order.scheduledInCalendar && order.status !== 'Recibido' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openQuickScheduleModal(order)}
+                          className="rounded-xl border-slate-300 text-slate-800 font-bold text-xs gap-1"
+                        >
+                          <CalendarClock className="w-3.5 h-3.5 text-[#FF0000]" /> Llevar al Calendario
+                        </Button>
+                      )}
+                      {role === 'admin' && order.status === 'Pendiente de Aprobación' && (
+                        <Button size="sm" onClick={() => handleApproveOrder(order.id)} className="bg-green-600 hover:bg-green-700 text-white rounded-xl">
+                          Aprobar
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="bg-slate-50 p-4">
                     <div className="space-y-3">
@@ -362,6 +526,57 @@ export default function ComprasPage() {
           </div>
           
           <div className="p-6 max-h-[60vh] overflow-y-auto space-y-4 bg-slate-50">
+            {/* Programación de llegada para el Calendario de Pagos */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CalendarClock className="w-4 h-4 text-[#FF0000]" />
+                  <span className="text-xs font-extrabold text-slate-950">Contemplar en el Calendario de Pagos</span>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                  <Checkbox checked={scheduleInCalendar} onCheckedChange={(v) => setScheduleInCalendar(Boolean(v))} />
+                  <span>Agendar automáticamente</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <Label className="text-[11px] font-bold text-slate-600">Proveedor principal</Label>
+                  <Input
+                    type="text"
+                    value={orderProviderSummary}
+                    onChange={(e) => setOrderProviderSummary(e.target.value)}
+                    placeholder="Ej: Distribuidora Norte"
+                    className="mt-1 h-10 rounded-xl bg-slate-50 font-semibold"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[11px] font-bold text-slate-600">Día estimado de llegada</Label>
+                  <Input
+                    type="date"
+                    value={expectedDeliveryDate}
+                    onChange={(e) => setExpectedDeliveryDate(e.target.value)}
+                    className="mt-1 h-10 rounded-xl bg-slate-50 font-semibold"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[11px] font-bold text-slate-600">Monto a contemplar ($)</Label>
+                  <Input
+                    type="number"
+                    value={customEstimatedTotal}
+                    onChange={(e) => setCustomEstimatedTotal(e.target.value)}
+                    placeholder={calculatedOrderTotal > 0 ? String(calculatedOrderTotal) : 'Ej: 45000'}
+                    className="mt-1 h-10 rounded-xl bg-slate-50 font-bold"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Total calculado por ítems: <b className="text-slate-900">${calculatedOrderTotal.toLocaleString('es-AR')}</b>
+                {effectiveOrderTotal > 0 && scheduleInCalendar
+                  ? ` · Se agendará en el calendario para el ${expectedDeliveryDate}.`
+                  : ' · Cargá el costo unitario o un monto aproximado para incluirlo en el calendario.'}
+              </p>
+            </div>
+
             {orderDraft.map((item, idx) => (
               <div key={item.productId} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
                 <div className="flex justify-between items-start mb-3">
@@ -410,8 +625,59 @@ export default function ComprasPage() {
             <Button variant="outline" onClick={() => setIsModalOpen(false)} className="rounded-xl flex-1">
               Cancelar
             </Button>
-            <Button onClick={handleSaveOrder} className="rounded-xl bg-primary hover:bg-red-700 text-white flex-1">
-              Enviar a Aprobación
+            <Button onClick={handleSaveOrder} className="rounded-xl bg-[#FF0000] hover:bg-red-700 text-white font-bold flex-1">
+              Guardar Orden
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL RÁPIDO: AGENDAR ORDEN EXISTENTE EN CALENDARIO DE PAGOS */}
+      <Dialog open={!!schedulingOrder} onOpenChange={(open) => !open && setSchedulingOrder(null)}>
+        <DialogContent className="max-w-sm bg-white rounded-3xl p-6 border border-slate-200 shadow-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-extrabold text-slate-950">
+              Agendar llegada en Calendario
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 mt-2">
+            <div className="space-y-1">
+              <Label className="text-xs font-bold text-slate-700">Proveedor</Label>
+              <Input
+                value={quickProvider}
+                onChange={(e) => setQuickProvider(e.target.value)}
+                placeholder="Ej: Distribuidora"
+                className="h-10 rounded-xl bg-slate-50 font-semibold"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold text-slate-700">Día de llegada</Label>
+                <Input
+                  type="date"
+                  value={quickDeliveryDate}
+                  onChange={(e) => setQuickDeliveryDate(e.target.value)}
+                  className="h-10 rounded-xl bg-slate-50 font-semibold"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold text-slate-700">Monto ($)</Label>
+                <Input
+                  type="number"
+                  value={quickAmount}
+                  onChange={(e) => setQuickAmount(e.target.value)}
+                  placeholder="Ej: 45000"
+                  className="h-10 rounded-xl bg-slate-50 font-bold"
+                />
+              </div>
+            </div>
+          </div>
+          <DialogFooter className="pt-4 border-t border-slate-100 gap-2 mt-2">
+            <Button variant="outline" onClick={() => setSchedulingOrder(null)} className="rounded-xl text-xs font-bold">
+              Cancelar
+            </Button>
+            <Button onClick={handleConfirmQuickSchedule} className="rounded-xl bg-[#FF0000] hover:bg-red-700 text-white text-xs font-bold">
+              Guardar en Calendario
             </Button>
           </DialogFooter>
         </DialogContent>
