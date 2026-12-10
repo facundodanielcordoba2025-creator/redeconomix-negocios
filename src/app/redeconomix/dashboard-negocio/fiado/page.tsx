@@ -102,11 +102,13 @@ export default function FiadoPage() {
 
     const [isPagoModalOpen, setIsPagoModalOpen] = useState(false);
     const [pagoAmount, setPagoAmount] = useState('');
+    const [isSavingPago, setIsSavingPago] = useState(false);
 
     // SECURITY PIN STATES
     const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
     const [securityPinInput, setSecurityPinInput] = useState('');
     const [isSendingPin, setIsSendingPin] = useState(false);
+    const [isVerifyingPin, setIsVerifyingPin] = useState(false);
     const [pendingAction, setPendingAction] = useState<any>(null);
 
     // EDIT CREDIT LIMIT MODAL
@@ -265,10 +267,12 @@ export default function FiadoPage() {
     };
 
     const handleConfirmPago = async () => {
+        if (isSavingPago) return;
         if (!firestore || !user || !targetRetailerId || !selectedLine || !pagoAmount) return;
         const amount = parseFloat(pagoAmount);
-        if (amount <= 0) return;
+        if (!Number.isFinite(amount) || amount <= 0) return;
 
+        setIsSavingPago(true);
         try {
             await addDoc(collection(firestore, 'retailer_credit_transactions'), {
                 retailerId: targetRetailerId,
@@ -295,11 +299,16 @@ export default function FiadoPage() {
         } catch (e) {
             console.error(e);
             toast({ title: "Error", description: "No se pudo registrar el pago.", variant: 'destructive' });
+        } finally {
+            setIsSavingPago(false);
         }
     };
 
     const requestSecurityPin = async (action: any) => {
         if (!firestore || !user || !targetRetailerId) return;
+        if (typeof document !== 'undefined') {
+            document.body.style.pointerEvents = '';
+        }
         setPendingAction(action);
         setIsSecurityModalOpen(true);
         setSecurityPinInput('');
@@ -310,8 +319,12 @@ export default function FiadoPage() {
                 securityPin: newPin,
                 pinCreatedAt: serverTimestamp()
             });
-            await sendSecurityPinEmail(user.email || '', newPin);
-            toast({ title: "PIN Enviado", description: `Revisá tu correo ${user.email}.` });
+            const emailRes = await sendSecurityPinEmail(user.email || '', newPin);
+            if (emailRes && (emailRes as any).success === false) {
+                toast({ title: "No se pudo enviar el correo", description: "Verificá tu casilla o reintentá en unos segundos.", variant: 'destructive' });
+            } else {
+                toast({ title: "PIN Enviado", description: `Revisá tu correo ${user.email}.` });
+            }
         } catch (e: any) {
             toast({ title: "Error", description: "No se pudo enviar el PIN.", variant: 'destructive' });
             setIsSecurityModalOpen(false);
@@ -321,7 +334,9 @@ export default function FiadoPage() {
     };
 
     const verifyPinAndExecute = async () => {
+        if (isVerifyingPin) return;
         if (!firestore || !user || !targetRetailerId || !pendingAction) return;
+        setIsVerifyingPin(true);
         try {
             const userSnap = await getDoc(doc(firestore, 'users', targetRetailerId));
             const storedPin = userSnap.data()?.securityPin;
@@ -375,6 +390,8 @@ export default function FiadoPage() {
             setPendingAction(null);
         } catch(e) {
             toast({ title: "Error", description: "No se pudo ejecutar la acción.", variant: 'destructive' });
+        } finally {
+            setIsVerifyingPin(false);
         }
     };
 
@@ -1080,11 +1097,11 @@ export default function FiadoPage() {
                         </div>
 
                         <Button 
-                            disabled={!pagoAmount || parseFloat(pagoAmount) <= 0}
+                            disabled={isSavingPago || !pagoAmount || parseFloat(pagoAmount) <= 0}
                             onClick={handleConfirmPago} 
                             className="w-full h-11 bg-[#FF0000] hover:bg-[#D60000] active:scale-95 text-white rounded-xl font-bold uppercase text-xs tracking-wider shadow-md shadow-red-500/20 disabled:opacity-50 transition-all border-none"
                         >
-                            Guardar Pago
+                            {isSavingPago ? "Guardando..." : "Guardar Pago"}
                         </Button>
                     </div>
                 </DrawerContent>
@@ -1217,30 +1234,44 @@ export default function FiadoPage() {
             {/* ─── MODAL AUTORIZACIÓN POR PIN ─────────────────────────── */}
             {/* ═══════════════════════════════════════════════════════════ */}
             <Dialog open={isSecurityModalOpen} onOpenChange={setIsSecurityModalOpen}>
-                <DialogContent className="max-w-[360px] rounded-2xl p-5 bg-white shadow-xl border border-slate-200 flex flex-col text-center">
+                <DialogContent
+                    className="max-w-[360px] rounded-2xl p-5 bg-white shadow-xl border border-slate-200 flex flex-col text-center z-[1200] pointer-events-auto"
+                    onOpenAutoFocus={(e) => {
+                        e.preventDefault();
+                        const el = document.getElementById('fiado-security-pin-input');
+                        if (el) el.focus();
+                    }}
+                >
                     <DialogTitle className="font-bold text-slate-900 text-base mb-1">
                         Autorización Requerida
                     </DialogTitle>
                     <Lock className="w-8 h-8 text-red-600 mx-auto my-2" />
                     <p className="text-xs text-slate-500 mb-4">
-                        Ingresá el código PIN de 4 dígitos enviado a tu correo para autorizar esta operación.
+                        {isSendingPin
+                            ? 'Enviando código PIN de 4 dígitos a tu correo...'
+                            : 'Ingresá el código PIN de 4 dígitos enviado a tu correo para autorizar esta operación.'}
                     </p>
                     
                     <div className="space-y-3">
                         <Input 
-                            type="text" 
+                            id="fiado-security-pin-input"
+                            type="tel"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            autoComplete="one-time-code"
+                            autoFocus
                             maxLength={4}
                             value={securityPinInput} 
-                            onChange={e => setSecurityPinInput(e.target.value)} 
+                            onChange={e => setSecurityPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))} 
                             placeholder="----" 
-                            className="h-12 text-center text-2xl tracking-[0.6em] font-black rounded-xl bg-slate-50 border-slate-200 text-slate-900"
+                            className="h-12 text-center text-2xl tracking-[0.6em] font-black rounded-xl bg-slate-50 border-slate-200 text-slate-900 pointer-events-auto"
                         />
                         <Button 
-                            disabled={securityPinInput.length < 4}
+                            disabled={isVerifyingPin || securityPinInput.length < 4}
                             onClick={verifyPinAndExecute}
                             className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold uppercase tracking-wider text-xs shadow-xs"
                         >
-                            Verificar y Confirmar
+                            {isVerifyingPin ? 'Verificando...' : 'Verificar y Confirmar'}
                         </Button>
                     </div>
                 </DialogContent>
