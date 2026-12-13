@@ -148,8 +148,12 @@ function formatARS(val: number): string {
 
 function formatCompactARS(val: number): string {
   const clean = roundMoney(val);
-  if (clean >= 1_000_000) return `$${(clean / 1_000_000).toFixed(1).replace('.0', '')}M`;
-  if (clean >= 1_000) return `$${Math.round(clean / 1_000)}k`;
+  if (clean >= 1_000_000) return `$${(clean / 1_000_000).toFixed(1).replace('.0', '').replace('.', ',')}M`;
+  if (clean >= 1_000) {
+    const k = clean / 1_000;
+    const str = Number.isInteger(k) ? String(k) : k.toFixed(1).replace('.0', '').replace('.', ',');
+    return `$${str}k`;
+  }
   return `$${Math.round(clean)}`;
 }
 
@@ -535,14 +539,20 @@ export default function CalendarioPagosPage() {
       .sort((a, b) => (b.paidAt || b.dueDate).localeCompare(a.paidAt || a.dueDate));
   }, [listFilter, paymentsByDate, selectedDateStr, allPayments]);
 
-  // Selected day limit status
+  // Selected day limit & paid status
   const selectedDayBudget = useMemo(() => {
     const used = getPendingSumForDate(selectedDateStr);
+    const dayItems = paymentsByDate.get(selectedDateStr) || [];
+    const paidTotal = roundMoney(
+      dayItems
+        .filter((i) => i.status === 'PAID')
+        .reduce((acc, i) => acc + roundMoney(i.paidAmount ?? i.amount), 0)
+    );
     const { limit, isCustomDay } = getLimitForDate(selectedDateStr);
     const remaining = roundMoney(limit - used);
     const excess = Math.max(0, roundMoney(used - limit));
     const percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
-    return { used, limit, isCustomDay, remaining, excess, isOverLimit: used > limit, percent };
+    return { used, paidTotal, limit, isCustomDay, remaining, excess, isOverLimit: used > limit, percent };
   }, [selectedDateStr, paymentsByDate, dailyLimit, dailyOverrides]);
 
   // Live check inside Create/Edit Modal
@@ -1478,7 +1488,9 @@ export default function CalendarioPagosPage() {
                   const pendingItems = items.filter((i) => i.status === 'PENDING');
                   const paidItems = items.filter((i) => i.status === 'PAID');
                   const pendingSum = roundMoney(pendingItems.reduce((acc, i) => acc + i.amount, 0));
+                  const paidSum = roundMoney(paidItems.reduce((acc, i) => acc + roundMoney(i.paidAmount ?? i.amount), 0));
                   const hasDebt = pendingItems.length > 0;
+                  const isAllPaid = !hasDebt && paidItems.length > 0;
                   const { limit: dayLimit } = getLimitForDate(dateKey);
                   const isOverLimitDay = pendingSum > dayLimit;
 
@@ -1486,18 +1498,29 @@ export default function CalendarioPagosPage() {
                     <button
                       key={dateKey}
                       type="button"
+                      title={
+                        hasDebt
+                          ? `Pendiente: ${formatARS(pendingSum)}`
+                          : isAllPaid
+                            ? `Total abonado: ${formatARS(paidSum)}`
+                            : undefined
+                      }
                       onClick={() => {
                         setSelectedDateStr(dateKey);
                         setListFilter('DAY');
                       }}
                       className={cn(
                         'relative min-h-[68px] md:min-h-[80px] rounded-2xl p-2 flex flex-col items-start justify-between border text-left transition-all',
-                        !inMonth && !hasDebt && 'opacity-35 bg-slate-50/60 border-transparent',
+                        !inMonth && !hasDebt && !isAllPaid && 'opacity-35 bg-slate-50/60 border-transparent',
                         !inMonth && hasDebt && 'opacity-75 bg-[#FF0000] border-[#FF0000] text-white',
+                        !inMonth && isAllPaid && 'opacity-75 bg-emerald-50 border-emerald-200',
                         inMonth && hasDebt && 'bg-[#FF0000] border-[#FF0000] text-white shadow-sm shadow-red-600/20 hover:bg-red-700',
-                        inMonth && !hasDebt && !isSelected && 'bg-white border-slate-100 hover:border-slate-300',
-                        inMonth && !hasDebt && isSelected && 'bg-slate-950 border-slate-950 text-white shadow-sm',
-                        isToday && !isSelected && !hasDebt && 'border-slate-950 border-2',
+                        inMonth && isAllPaid && !isSelected && 'bg-emerald-50/80 border-emerald-300 hover:border-emerald-400',
+                        inMonth && isAllPaid && isSelected && 'bg-emerald-600 border-emerald-600 text-white shadow-sm ring-2 ring-slate-950 ring-offset-2',
+                        inMonth && !hasDebt && !isAllPaid && !isSelected && 'bg-white border-slate-100 hover:border-slate-300',
+                        inMonth && !hasDebt && !isAllPaid && isSelected && 'bg-slate-950 border-slate-950 text-white shadow-sm',
+                        isToday && !isSelected && !hasDebt && !isAllPaid && 'border-slate-950 border-2',
+                        isToday && !isSelected && isAllPaid && 'border-emerald-600 border-2',
                         isSelected && hasDebt && 'ring-2 ring-slate-950 ring-offset-2'
                       )}
                     >
@@ -1505,7 +1528,13 @@ export default function CalendarioPagosPage() {
                         <span
                           className={cn(
                             'text-xs font-bold tabular-nums',
-                            hasDebt || isSelected ? 'text-white' : isToday ? 'text-slate-950' : 'text-slate-700'
+                            hasDebt || isSelected
+                              ? 'text-white'
+                              : isAllPaid
+                                ? 'text-emerald-900'
+                                : isToday
+                                  ? 'text-slate-950'
+                                  : 'text-slate-700'
                           )}
                         >
                           {format(day, 'd')}
@@ -1514,7 +1543,11 @@ export default function CalendarioPagosPage() {
                           <span
                             className={cn(
                               'text-[8px] font-black uppercase px-1 rounded',
-                              hasDebt || isSelected ? 'bg-white/25 text-white' : 'bg-slate-950 text-white'
+                              hasDebt || isSelected
+                                ? 'bg-white/25 text-white'
+                                : isAllPaid
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-950 text-white'
                             )}
                           >
                             Hoy
@@ -1534,16 +1567,27 @@ export default function CalendarioPagosPage() {
                                 : `${pendingItems.length} ${pendingItems.length === 1 ? 'deuda' : 'deudas'}`}
                             </div>
                           </>
-                        ) : paidItems.length > 0 ? (
-                          <div
-                            className={cn(
-                              'text-[10px] font-bold flex items-center gap-0.5 truncate',
-                              isSelected ? 'text-white/90' : 'text-emerald-600'
-                            )}
-                          >
-                            <Check className="w-2.5 h-2.5 shrink-0" />
-                            <span>Pagado</span>
-                          </div>
+                        ) : isAllPaid ? (
+                          <>
+                            <div
+                              className={cn(
+                                'text-[11px] font-extrabold tabular-nums truncate leading-tight',
+                                isSelected ? 'text-white' : 'text-emerald-700'
+                              )}
+                            >
+                              <span className="sm:hidden">{formatCompactARS(paidSum)}</span>
+                              <span className="hidden sm:inline">{formatARS(paidSum)}</span>
+                            </div>
+                            <div
+                              className={cn(
+                                'text-[9px] font-bold flex items-center gap-0.5 truncate',
+                                isSelected ? 'text-white/90' : 'text-emerald-600'
+                              )}
+                            >
+                              <Check className="w-2.5 h-2.5 shrink-0" />
+                              <span>Pagado</span>
+                            </div>
+                          </>
                         ) : null}
                       </div>
                     </button>
@@ -1619,6 +1663,11 @@ export default function CalendarioPagosPage() {
                           ? `Programado: ${formatARS(selectedDayBudget.used)} de ${formatARS(selectedDayBudget.limit)}`
                           : `Cupo libre: ${formatARS(selectedDayBudget.limit)}`}
                       </p>
+                      {selectedDayBudget.paidTotal > 0 && (
+                        <p className="text-xs font-bold text-emerald-700 mt-0.5">
+                          Total abonado este día: {formatARS(selectedDayBudget.paidTotal)}
+                        </p>
+                      )}
                     </div>
                     <Button
                       size="sm"
