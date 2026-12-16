@@ -463,22 +463,38 @@ export default function CalendarioPagosPage() {
     return null;
   };
 
-  // Metrics for top summary cards
+  // Metrics for top summary cards (Resto del mes + Acumulado pagado por proveedor)
   const metrics = useMemo(() => {
-    const next7Limit = format(addDays(today, 7), 'yyyy-MM-dd');
+    const monthStartStr = format(startOfMonth(currentMonth), 'yyyy-MM-dd');
+    const monthEndStr = format(endOfMonth(currentMonth), 'yyyy-MM-dd');
+    const isViewingCurrentMonth = isSameMonth(currentMonth, today);
+    const pendingFromStr = isViewingCurrentMonth ? todayStr : monthStartStr;
+
     let overdueTotal = 0;
     let overdueCount = 0;
-    let todayPendingTotal = 0;
-    let todayPendingCount = 0;
-    let next7Total = 0;
-    let next7Count = 0;
+    let restOfMonthPendingTotal = 0;
+    let restOfMonthPendingCount = 0;
     let monthPaidTotal = 0;
+    let monthPaidCount = 0;
+
+    const paidByProviderMap = new Map<string, { name: string; total: number; count: number }>();
 
     allPayments.forEach((p) => {
       if (p.status === 'PAID') {
-        const paidDate = p.paidAt ? parseISO(p.paidAt.slice(0, 10)) : parseISO(p.dueDate);
-        if (isSameMonth(paidDate, currentMonth)) {
-          monthPaidTotal += roundMoney(p.paidAmount ?? p.amount);
+        const refDateStr = p.paidAt ? p.paidAt.slice(0, 10) : p.dueDate;
+        if (refDateStr >= monthStartStr && refDateStr <= monthEndStr) {
+          const amt = roundMoney(p.paidAmount ?? p.amount);
+          monthPaidTotal += amt;
+          monthPaidCount++;
+          const rawName = (p.providerName || 'Sin proveedor').trim();
+          const normKey = rawName.toLowerCase();
+          const prev = paidByProviderMap.get(normKey);
+          if (prev) {
+            prev.total = roundMoney(prev.total + amt);
+            prev.count += 1;
+          } else {
+            paidByProviderMap.set(normKey, { name: rawName, total: amt, count: 1 });
+          }
         }
         return;
       }
@@ -486,32 +502,27 @@ export default function CalendarioPagosPage() {
       if (p.dueDate < todayStr) {
         overdueTotal += p.amount;
         overdueCount++;
-      } else if (p.dueDate === todayStr) {
-        todayPendingTotal += p.amount;
-        todayPendingCount++;
       }
 
-      if (p.dueDate >= todayStr && p.dueDate <= next7Limit) {
-        next7Total += p.amount;
-        next7Count++;
+      if (p.dueDate >= pendingFromStr && p.dueDate <= monthEndStr) {
+        restOfMonthPendingTotal += p.amount;
+        restOfMonthPendingCount++;
       }
     });
 
-    const urgentTotal = roundMoney(overdueTotal + todayPendingTotal);
-    const freeCashAfterToday = roundMoney(cashRadar.availableCash - urgentTotal);
+    const paidByProvider = Array.from(paidByProviderMap.values()).sort((a, b) => b.total - a.total);
 
     return {
       overdueTotal: roundMoney(overdueTotal),
       overdueCount,
-      todayPendingTotal: roundMoney(todayPendingTotal),
-      todayPendingCount,
-      urgentTotal,
-      next7Total: roundMoney(next7Total),
-      next7Count,
+      restOfMonthPendingTotal: roundMoney(restOfMonthPendingTotal),
+      restOfMonthPendingCount,
       monthPaidTotal: roundMoney(monthPaidTotal),
-      freeCashAfterToday,
+      monthPaidCount,
+      paidByProvider,
+      isViewingCurrentMonth,
     };
-  }, [allPayments, today, todayStr, currentMonth, cashRadar.availableCash]);
+  }, [allPayments, today, todayStr, currentMonth]);
 
   // Calendar grid days (Monday to Sunday)
   const calendarDays = useMemo(() => {
@@ -1072,106 +1083,79 @@ export default function CalendarioPagosPage() {
         </header>
 
         <main className="max-w-6xl mx-auto px-4 py-6 space-y-5">
-          {/* RADAR DE CAJA / RESUMEN SUPERIOR */}
-          <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
-            {/* Efectivo en caja hoy */}
-            <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-bold text-slate-500">
-                  Efectivo en caja hoy
-                </span>
-                <Wallet className="w-4 h-4 text-slate-700" />
+          {/* RESUMEN SUPERIOR: RESTO DEL MES + ACUMULADO PAGADO POR PROVEEDOR */}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            {/* 1. A pagar en el resto del mes */}
+            <div
+              onClick={() => setListFilter('PENDING')}
+              className="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs cursor-pointer hover:border-slate-300 transition-all flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold text-slate-500">
+                    {metrics.isViewingCurrentMonth
+                      ? `A pagar en el resto de ${format(currentMonth, 'MMMM', { locale: es })}`
+                      : `A pagar en ${format(currentMonth, 'MMMM yyyy', { locale: es })}`}
+                  </span>
+                  <CalendarIcon className="w-4 h-4 text-[#FF0000]" />
+                </div>
+                <p className="text-3xl font-extrabold text-slate-950 tabular-nums tracking-tight">
+                  {formatARS(metrics.restOfMonthPendingTotal)}
+                </p>
               </div>
-              <p className="text-xl md:text-2xl font-extrabold text-slate-950 tabular-nums tracking-tight">
-                {formatARS(cashRadar.availableCash)}
-              </p>
-              <p className="text-[11px] font-medium text-slate-500 mt-1">
-                {cashRadar.hasOpenShift ? 'Turno abierto activo' : 'Ventas en efectivo de hoy'}
+              <p className="text-xs font-medium text-slate-500 mt-3 pt-2.5 border-t border-slate-100">
+                {metrics.restOfMonthPendingCount}{' '}
+                {metrics.restOfMonthPendingCount === 1 ? 'pago pendiente' : 'pagos pendientes'}
+                {metrics.overdueCount > 0
+                  ? ` · + ${metrics.overdueCount} atrasado(s) (${formatARS(metrics.overdueTotal)})`
+                  : ' · Sin atrasos'}
               </p>
             </div>
 
-            {/* Compromisos hoy + vencidos */}
-            <div
-              className={cn(
-                'rounded-2xl p-4 border shadow-xs cursor-pointer transition-all',
-                metrics.urgentTotal > 0
-                  ? 'bg-[#FF0000] border-[#FF0000] text-white shadow-md shadow-red-600/20'
-                  : 'bg-white border-slate-200/80 text-slate-950'
+            {/* 2. Acumulado pagado a la fecha por proveedor */}
+            <div className="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-3 mb-3">
+                <div>
+                  <span className="text-xs font-bold text-slate-500 block">
+                    Acumulado pagado en {format(currentMonth, 'MMMM', { locale: es })} por proveedor
+                  </span>
+                  <p className="text-2xl md:text-3xl font-extrabold text-emerald-700 tabular-nums tracking-tight mt-1">
+                    {formatARS(metrics.monthPaidTotal)}
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 ml-auto" />
+                  <span className="text-[11px] font-semibold text-slate-500 block mt-1">
+                    {metrics.monthPaidCount} {metrics.monthPaidCount === 1 ? 'pago' : 'pagos'}
+                  </span>
+                </div>
+              </div>
+
+              {metrics.paidByProvider.length === 0 ? (
+                <p className="text-xs font-medium text-slate-400 pt-2 border-t border-slate-100">
+                  Todavía no hay pagos abonados en {format(currentMonth, 'MMMM', { locale: es })}.
+                </p>
+              ) : (
+                <div className="pt-2.5 border-t border-slate-100 space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                  {metrics.paidByProvider.map((prov) => (
+                    <div
+                      key={prov.name}
+                      className="flex items-center justify-between gap-2 text-xs py-1 px-2 rounded-lg hover:bg-slate-50"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                        <span className="font-bold text-slate-900 truncate">{prov.name}</span>
+                        <span className="text-[11px] text-slate-400 shrink-0">
+                          ({prov.count} {prov.count === 1 ? 'pago' : 'pagos'})
+                        </span>
+                      </div>
+                      <span className="font-extrabold text-emerald-700 tabular-nums shrink-0">
+                        {formatARS(prov.total)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
-              onClick={() => setListFilter('PENDING')}
-            >
-              <div className="flex items-center justify-between mb-1.5">
-                <span
-                  className={cn(
-                    'text-[11px] font-bold',
-                    metrics.urgentTotal > 0 ? 'text-white/95' : 'text-slate-500'
-                  )}
-                >
-                  A pagar hoy {metrics.overdueCount > 0 ? '+ atrasados' : ''}
-                </span>
-                <AlertTriangle
-                  className={cn('w-4 h-4', metrics.urgentTotal > 0 ? 'text-white' : 'text-slate-700')}
-                />
-              </div>
-              <p className="text-xl md:text-2xl font-extrabold tabular-nums tracking-tight">
-                {formatARS(metrics.urgentTotal)}
-              </p>
-              <p
-                className={cn(
-                  'text-[11px] font-medium mt-1',
-                  metrics.urgentTotal > 0 ? 'text-white/90' : 'text-slate-500'
-                )}
-              >
-                {metrics.todayPendingCount} hoy
-                {metrics.overdueCount > 0 ? ` · ${metrics.overdueCount} vencido(s)` : ' · Al día'}
-              </p>
-            </div>
-
-            {/* Saldo libre real */}
-            <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-bold text-slate-500">
-                  Saldo libre hoy
-                </span>
-                <Banknote
-                  className={cn(
-                    'w-4 h-4',
-                    metrics.freeCashAfterToday < 0 ? 'text-[#FF0000]' : 'text-emerald-600'
-                  )}
-                />
-              </div>
-              <p
-                className={cn(
-                  'text-xl md:text-2xl font-extrabold tabular-nums tracking-tight',
-                  metrics.freeCashAfterToday < 0 ? 'text-[#FF0000]' : 'text-slate-950'
-                )}
-              >
-                {formatARS(metrics.freeCashAfterToday)}
-              </p>
-              <p className="text-[11px] font-medium text-slate-500 mt-1">
-                {metrics.freeCashAfterToday < 0
-                  ? 'Te falta cubrir compromisos de hoy'
-                  : 'Disponible sin tocar pagos de hoy'}
-              </p>
-            </div>
-
-            {/* Próximos 7 días */}
-            <div
-              className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs cursor-pointer hover:border-slate-300 transition-colors"
-              onClick={() => setListFilter('PENDING')}
-            >
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-bold text-slate-500">
-                  Próximos 7 días
-                </span>
-                <CalendarIcon className="w-4 h-4 text-slate-700" />
-              </div>
-              <p className="text-xl md:text-2xl font-extrabold text-slate-950 tabular-nums tracking-tight">
-                {formatARS(metrics.next7Total)}
-              </p>
-              <p className="text-[11px] font-medium text-slate-500 mt-1">
-                {metrics.next7Count} pago(s) · Tope {formatARS(dailyLimit)}/día
-              </p>
             </div>
           </section>
 
